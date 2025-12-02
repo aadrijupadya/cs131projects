@@ -12,7 +12,7 @@ precedence = (
     ("left", "PLUS", "MINUS"),
     ("left", "MULTIPLY", "DIVIDE"),
     ("right", "UMINUS", "NOT"),
-)
+) 
 
 
 def collapse_items(p, group_index, singleton_index):

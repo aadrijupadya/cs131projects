@@ -1,0 +1,45 @@
+def makeNodeo(vi) {
+  var no;
+  no = @;
+  no.vali = vi;
+  no.nexto = nil;
+  return no;
+}
+
+def appendv(ro, vi) {
+  var curo;
+  curo = ro;
+  while (curo.nexto != nil) {
+    curo = curo.nexto;
+  }
+  curo.nexto = makeNodeo(vi);
+}
+
+def sumListi(ro) {
+  var toti;
+  toti = 0;
+
+  var curo;
+  curo = ro;
+
+  while (curo != nil) {
+    toti = toti + curo.vali;
+    curo = curo.nexto;
+  }
+
+  return toti;
+}
+
+def main() {
+  var heado;
+  heado = makeNodeo(10);
+  appendv(heado, 20);
+  appendv(heado, 30);
+  print(sumListi(heado));
+}
+
+/*
+*OUT*
+60
+*OUT*
+*/ 

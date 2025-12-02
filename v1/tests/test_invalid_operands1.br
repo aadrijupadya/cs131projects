@@ -1,0 +1,15 @@
+def main() {
+  var foo;
+  var bar;
+  foo = 10;
+  bar = "sdfsdf";
+  var bletch;
+  bletch = foo + bar;
+  print(foo, bar, bletch);  
+}
+
+/*
+*OUT*
+Attempted to add string to integer
+*OUT*
+*/

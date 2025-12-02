@@ -1,0 +1,9 @@
+def foo() {
+  print(x);
+}
+
+def main() {
+  var x;
+  x = 5;
+  foo(); 
+}

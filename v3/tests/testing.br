@@ -1,0 +1,35 @@
+def incv(&xi) {
+  xi = xi + 1;
+}
+
+def chainv(&ai, &bi) {
+  incv(ai);    
+  incv(bi);    
+}
+
+def main() {
+  var xi;
+  var yi;
+  var zi;
+
+  xi = 10;
+  yi = 20;
+  zi = 30;
+
+  chainv(xi, yi);
+  chainv(yi, zi);
+
+  print(xi);
+  print(yi);
+  print(zi);
+}
+
+
+
+/*
+*OUT*
+11
+22
+31
+*OUT*
+*/
