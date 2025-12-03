@@ -1,5 +1,6 @@
 from intbase import InterpreterBase, ErrorType
 from brewparse import parse_program
+from collections import defaultdict
 import enum
 
 class Type(enum.Enum):
@@ -92,7 +93,8 @@ class Interpreter(InterpreterBase):
     def run(self, program):
         ast = parse_program(program)
         self.__create_function_table(ast)
-        self.__handle_interface(ast)
+        if ast.get("interfaces"):
+            self.__handle_interface(ast)
         self.__run_fcall(self.__get_function("main", tuple()))
 
     def __handle_interface(self, ast):
@@ -101,15 +103,23 @@ class Interpreter(InterpreterBase):
             if len(name) != 1 or not name.isupper():
                 super().error(ErrorType.NAME_ERROR, "Interface has invalid name")
             fields = interface.get("fields")
-            self.interface[name] = {""}
+            self.interfaces[name] = {"vars":[], "funcs":{}}
             for field in fields:
                 field_name = field.get("name")
+                ret_type = field_name[-1]
+                if ret_type not in {"i","s","b","o","v","f"}:
+                    super().error(ErrorType.TYPE_ERROR, "interface func has invalid return type")
                 if field.elem_type == "field_func":
+                    if field_name[-1] != "f":
+                        super().error(ErrorType.NAME_ERROR, "interface func field must end in f")
                     params = field.get("params")
-                    self.interfaces[name] = {field_name:params}
+                    for p in params:
+                        if p.get("name")[-1] not in {"i","s","b","o","f"}:
+                            super().error(ErrorType.TYPE_ERROR, "interface func has invalid param type")
+                    self.interfaces[name]["funcs"][field_name] = params
                 else:
-                    self.interfaces[name] = {field_name:params}
-        return
+                    self.interfaces[name]["vars"].append(field_name)
+        
     
     #switching from length of arguments to actual argument types approach
     def __create_function_table(self, ast):
@@ -145,6 +155,9 @@ class Interpreter(InterpreterBase):
         name = statement.get("name")
         defaults = {"i":Value(Type.INT, 0), "s":Value(Type.STRING, ""), "b":Value(Type.BOOL, False), "o":Value(Type.OBJECT, None), "f":Value(Type.FUNCTION, None)}
         last = name[-1]
+        if last.isupper():
+            self.env.set(name, defaults["o"])
+            return
         if last not in defaults:
             super().error(ErrorType.TYPE_ERROR, "Unrecognized variable type")
         if not self.env.fdef(name):
@@ -155,6 +168,9 @@ class Interpreter(InterpreterBase):
         name = statement.get("name")
         defaults = {"i":Value(Type.INT, 0), "s":Value(Type.STRING, ""), "b":Value(Type.BOOL, False), "o":Value(Type.OBJECT, None), "f":Value(Type.FUNCTION, None)}
         last = name[-1]
+        if last.isupper():
+            self.env.set(name, defaults["o"])
+            return
         if last not in defaults:
             super().error(ErrorType.TYPE_ERROR, "Unrecognized variable type")
         if self.env.exists(name):
@@ -215,7 +231,48 @@ class Interpreter(InterpreterBase):
                     val = True 
             return(Value(Type.BOOL, val))     
         super().error(ErrorType.FAULT_ERROR, "shouldn't be here")
-                
+        
+    def __interface_assign(self, statement):
+        name = statement.get("var")
+        if name[-1] not in self.interfaces:
+            super().error(ErrorType.NAME_ERROR, "interface doesn't exist")
+        int_dict = self.interfaces[name[-1]]
+        obj = self.__eval_expr(statement.get("expression"))
+        if obj.t != Type.OBJECT or obj.v == None:
+            super().error(ErrorType.TYPE_ERROR, "interface must only be assigned to variables of type object that are not empty")
+        obj_values = obj.v
+        for var in int_dict["vars"]:
+            if var not in obj_values:
+                super().error(ErrorType.TYPE_ERROR, "object incompatible because it lacks an interface field variable")
+        for func, param_dict in int_dict["funcs"]:
+            if func not in obj_values:
+                super().error(ErrorType.TYPE_ERROR, "object incompatible because it lacks an interface func variable")
+            obj_func = obj_values[func]
+            if obj_func.t != Type.FUNCTION:
+                super().error(ErrorType.TYPE_ERROR, "not of function type")
+            obj_params = obj_func.get("args")
+            if len(param_dict) != len(obj_params):
+                super().error(ErrorType.TYPE_ERROR, "incorrect number of parameters")
+            for p, op in zip(param_dict, obj_params):
+                if p.dict["ref"] != op.dict["ref"]:
+                    super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")
+                p_type = p.dict["name"][-1]
+                op_type = op.dict["name"][-1]
+                if p_type in "isbf":
+                   if p_type != op_type:
+                        super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")
+                elif p_type == "o":
+                    if not((op_type == "o") or op_type.isupper()):
+                        super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")     
+                elif p_type.isupper():
+                    if p_type != op_type:
+                        super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")
+                else:
+                    super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")
+                            
+            
+        return        
+        
     def __run_assign(self, statement):
         name = statement.get("var")
         if name is None:
@@ -223,6 +280,8 @@ class Interpreter(InterpreterBase):
         value = self.__eval_expr(statement.get("expression"))
         last = name[-1]
         type_map = {"i":Type.INT, "s":Type.STRING, "b":Type.BOOL, "o":Type.OBJECT, "f":Type.FUNCTION}
+        if last.isupper():
+            return self.__interface_assign(statement)
         if value.t == Type.VOID:
             super().error(ErrorType.TYPE_ERROR, "Cannot assign void to variable")
         if "." in name:
