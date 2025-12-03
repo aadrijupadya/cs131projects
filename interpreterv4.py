@@ -134,7 +134,6 @@ class Interpreter(InterpreterBase):
     
     #switching from length of arguments to actual argument types approach
     def __create_function_table(self, ast):
-        # self.funcs = {}
         for func in ast.get("functions"):
             name = func.get("name")
             ret_type = ""
@@ -274,11 +273,6 @@ class Interpreter(InterpreterBase):
             obj_func = obj_values[func]
             if obj_func.t != Type.FUNCTION or obj_func.v is None:
                 super().error(ErrorType.TYPE_ERROR, "not of function type")
-            func_ast = obj_func.v
-            actual_ret = func_ast.get("name")[-1]
-            expected_ret = func[-1] 
-            if actual_ret != expected_ret:
-                super().error(ErrorType.TYPE_ERROR, "incorrect return type")
             obj_params = obj_func.v.get("args")
             if len(param_dict) != len(obj_params):
                 super().error(ErrorType.TYPE_ERROR, "incorrect number of parameters")
@@ -448,6 +442,44 @@ class Interpreter(InterpreterBase):
         return self.__run_fcall((func_ast, actual_args), from_var=True)
 
     def __run_fcall(self, func_call_ast, from_var=False):
+        defaults = {
+                    Type.INT:Value(Type.INT,0),
+                    Type.STRING:Value(Type.STRING,""),
+                    Type.BOOL:Value(Type.BOOL,False),
+                    Type.OBJECT:Value(Type.OBJECT,None),
+                    Type.VOID:Value(Type.VOID,None),
+                    Type.FUNCTION:Value(Type.FUNCTION,None)
+        }
+        type_to_sig = {Type.INT:"i", Type.BOOL:"b", Type.OBJECT:"o", Type.STRING:"s", Type.NIL:"o", Type.FUNCTION:"f"}
+        type_map = {"i":Type.INT, "s":Type.STRING, "b":Type.BOOL, "o":Type.OBJECT, "v":Type.VOID, "f":Type.FUNCTION}
+        if type(func_call_ast) == tuple and from_var:
+            d = func_call_ast[0]
+            if type(d) == dict:
+                ast = d["ast"]
+                self_obj = d["self"]
+                actual_args = func_call_ast[1]
+                self.env.enter_func()
+                self.env.fdef("selfo")
+                self.env.set("selfo", self_obj)
+                formal_args = [a.get("name") for a in ast.get("args")]
+                fa_nodes = ast.get("args")
+
+                for formal, actual, node in zip(formal_args, actual_args, fa_nodes):
+                    if node.get("ref"):
+                        super().error(ErrorType.TYPE_ERROR, "cannot pass by ref to method variable call")
+                    self.env.fdef(formal)
+                    self.env.set(formal, actual)
+
+                name = ast.get("name")
+                ret_c = name[-1] if name != "main" else "v"
+                ret_type = type_map[ret_c]
+                res, ret = self.__run_statements(ast.get("statements"), ret_type)
+                self.env.exit_func()
+
+                if not ret:
+                    res = defaults[ret_type]
+                return res
+
         if not from_var:
             fcall_name, args = func_call_ast.get("name"), func_call_ast.get("args")
 
@@ -456,17 +488,7 @@ class Interpreter(InterpreterBase):
 
             if fcall_name == "print":
                 return self.__handle_print(args)
-
-            type_to_sig = {Type.INT:"i", Type.BOOL:"b", Type.OBJECT:"o", Type.STRING:"s", Type.NIL:"o", Type.FUNCTION:"f"}
-            type_map = {"i":Type.INT, "s":Type.STRING, "b":Type.BOOL, "o":Type.OBJECT, "v":Type.VOID, "f":Type.FUNCTION}
-            defaults = {
-                Type.INT:Value(Type.INT, 0),
-                Type.STRING:Value(Type.STRING, ""),
-                Type.BOOL:Value(Type.BOOL, False),
-                Type.OBJECT:Value(Type.OBJECT, None),
-                Type.VOID:Value(Type.VOID, None),
-                Type.FUNCTION:Value(Type.FUNCTION, None)
-            }
+    
 
             actual_args = [self.__eval_expr(a) for a in args]
             for val in actual_args:
@@ -477,16 +499,7 @@ class Interpreter(InterpreterBase):
             func_def = self.__get_function(fcall_name, sig)
         else:
             func_def, actual_args = func_call_ast
-            type_map = {"i":Type.INT, "s":Type.STRING, "b":Type.BOOL, "o":Type.OBJECT, "v":Type.VOID, "f":Type.FUNCTION}
-            defaults = {
-                Type.INT:Value(Type.INT, 0),
-                Type.STRING:Value(Type.STRING, ""),
-                Type.BOOL:Value(Type.BOOL, False),
-                Type.OBJECT:Value(Type.OBJECT, None),
-                Type.VOID:Value(Type.VOID, None),
-                Type.FUNCTION:Value(Type.FUNCTION, None)
-            }
-
+    
         formal_args = [a.get("name") for a in func_def.get("args")]
         fa_nodes = func_def.get("args")
 
@@ -634,6 +647,8 @@ class Interpreter(InterpreterBase):
         vl_val, vr_val = vl.v, vr.v
 
         if kind == "==":
+            if vl.v is None and vr.v is None:
+                return Value(Type.BOOL, True)
             if vl.t == Type.OBJECT and vr.t == Type.OBJECT:
                 return Value(Type.BOOL, vl.v is vr.v)
             if vl.t == Type.FUNCTION and vr.t == Type.FUNCTION:
@@ -723,16 +738,25 @@ class Interpreter(InterpreterBase):
                 super().error(ErrorType.TYPE_ERROR, "root must be obj")
            
             obj = first_val.v 
-            for field in names_by_dot[1:]:
-                if obj is None:
+            curr_obj = obj
+            for i, field in enumerate(names_by_dot[1:]):
+                if curr_obj is None:
                     super().error(ErrorType.FAULT_ERROR, "nil dereference")
-                if field not in obj:
+                if field not in curr_obj:
                     super().error(ErrorType.NAME_ERROR, "field does not exist")
-                val = obj[field]  
+                val = curr_obj[field]  
+                if i < len(names_by_dot) - 2:
+                    if val.t != Type.OBJECT:
+                        super().error(ErrorType.TYPE_ERROR, "root must be obj")
+                    curr_obj = val.v
+                    continue
                 if val.t == Type.OBJECT:
-                    obj = val.v
-                else:
                     return val
+                if val.t == Type.FUNCTION:
+                    return Value(Type.FUNCTION, {
+                        "ast":val.v, "self":curr_obj, "closure":None
+                    })
+                return val
             if type(obj) is Value:
                 return obj
             return (Value(Type.OBJECT, obj))
