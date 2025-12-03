@@ -107,7 +107,7 @@ class Interpreter(InterpreterBase):
             for field in fields:
                 field_name = field.get("name")
                 ret_type = field_name[-1]
-                if ret_type not in {"i","s","b","o","v","f"}:
+                if ret_type not in {"i","s","b","o","v","f"} and not ret_type.isupper():
                     super().error(ErrorType.TYPE_ERROR, "interface func has invalid return type")
                 if field.elem_type == "field_func":
                     if field_name[-1] != "f":
@@ -123,7 +123,7 @@ class Interpreter(InterpreterBase):
     
     #switching from length of arguments to actual argument types approach
     def __create_function_table(self, ast):
-        self.funcs = {}
+        # self.funcs = {}
         for func in ast.get("functions"):
             name = func.get("name")
             ret_type = ""
@@ -138,9 +138,13 @@ class Interpreter(InterpreterBase):
             valid_types = {"i", "o", "b", "s", "f"}
             arg_types = []
             for arg in args:
-                if arg.get("name")[-1] not in valid_types:
+                if arg.get("name")[-1] not in valid_types and not arg.get("name")[-1].isupper():
                     super().error(ErrorType.TYPE_ERROR, "Yo. Parameters have unrecognized types.")
-                arg_types.append(arg.get("name")[-1])
+                if arg.get("name")[-1].isupper():
+                    arg_types.append("o")
+                    continue
+                else:
+                    arg_types.append(arg.get("name")[-1])
             k = (name, tuple(arg_types))
             if k in self.funcs:
                 super().error(ErrorType.NAME_ERROR, "Duplicate function error!")
@@ -156,7 +160,9 @@ class Interpreter(InterpreterBase):
         defaults = {"i":Value(Type.INT, 0), "s":Value(Type.STRING, ""), "b":Value(Type.BOOL, False), "o":Value(Type.OBJECT, None), "f":Value(Type.FUNCTION, None)}
         last = name[-1]
         if last.isupper():
-            self.env.set(name, defaults["o"])
+            if not self.env.fdef(name):
+                super().error(ErrorType.NAME_ERROR, "variable already defined")
+            self.env.set(name, Value(Type.OBJECT, None))
             return
         if last not in defaults:
             super().error(ErrorType.TYPE_ERROR, "Unrecognized variable type")
@@ -169,7 +175,9 @@ class Interpreter(InterpreterBase):
         defaults = {"i":Value(Type.INT, 0), "s":Value(Type.STRING, ""), "b":Value(Type.BOOL, False), "o":Value(Type.OBJECT, None), "f":Value(Type.FUNCTION, None)}
         last = name[-1]
         if last.isupper():
-            self.env.set(name, defaults["o"])
+            if self.env.exists(name):
+                super().error(ErrorType.NAME_ERROR, "variable already defined")
+            cur_block[name] = Value(Type.OBJECT, None)
             return
         if last not in defaults:
             super().error(ErrorType.TYPE_ERROR, "Unrecognized variable type")
@@ -241,10 +249,14 @@ class Interpreter(InterpreterBase):
         if obj.t != Type.OBJECT or obj.v == None:
             super().error(ErrorType.TYPE_ERROR, "interface must only be assigned to variables of type object that are not empty")
         obj_values = obj.v
+        # print("obj: ", end="")
+        # print(obj_values)
+        # print("interfaces: ", end="")
+        # print(int_dict["vars"])
         for var in int_dict["vars"]:
             if var not in obj_values:
                 super().error(ErrorType.TYPE_ERROR, "object incompatible because it lacks an interface field variable")
-        for func, param_dict in int_dict["funcs"]:
+        for func, param_dict in int_dict["funcs"].items():
             if func not in obj_values:
                 super().error(ErrorType.TYPE_ERROR, "object incompatible because it lacks an interface func variable")
             obj_func = obj_values[func]
@@ -269,9 +281,9 @@ class Interpreter(InterpreterBase):
                         super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")
                 else:
                     super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")
-                            
-            
-        return        
+                          
+        self.env.set(name, Value(Type.OBJECT, obj.v))
+                
         
     def __run_assign(self, statement):
         name = statement.get("var")
@@ -280,12 +292,13 @@ class Interpreter(InterpreterBase):
         value = self.__eval_expr(statement.get("expression"))
         last = name[-1]
         type_map = {"i":Type.INT, "s":Type.STRING, "b":Type.BOOL, "o":Type.OBJECT, "f":Type.FUNCTION}
+        if "." in name:
+            return self.__obj_assign(statement)
         if last.isupper():
             return self.__interface_assign(statement)
         if value.t == Type.VOID:
             super().error(ErrorType.TYPE_ERROR, "Cannot assign void to variable")
-        if "." in name:
-            return self.__obj_assign(statement)
+       
         if not self.env.exists(name):
             super().error(ErrorType.NAME_ERROR, "variable not defined")
         if last not in type_map:
@@ -301,7 +314,7 @@ class Interpreter(InterpreterBase):
         first_name = names_by_dot[0]
         if not self.env.exists(first_name):
             super().error(ErrorType.NAME_ERROR, "variable not defined")
-        if first_name[-1] != "o":
+        if first_name[-1] != "o" and not first_name[-1].isupper():
             super().error(ErrorType.TYPE_ERROR, "cannot use . with non-objects")
         first_val = self.env.get(first_name)
         if first_val.t != Type.OBJECT:
@@ -321,7 +334,12 @@ class Interpreter(InterpreterBase):
             obj = obj[field].v
         last_name = names_by_dot[-1]
         type_map = {"i": Type.INT, "s": Type.STRING, "b": Type.BOOL, "o": Type.OBJECT}
-        expected_type = type_map[last_name[-1]]
+        if last_name[-1] in type_map:
+            expected_type = type_map[last_name[-1]]
+        elif last_name[-1].isupper():
+            expected_type = Type.OBJECT
+        else:
+            super().error(ErrorType.TYPE_ERROR, "unrecognized type")
         if value.t != expected_type:
             super().error(ErrorType.TYPE_ERROR, "Incompatible types")
         obj[last_name] = value
@@ -610,7 +628,7 @@ class Interpreter(InterpreterBase):
                 if val.t == Type.OBJECT:
                     obj = val.v
                 else:
-                    obj = val
+                    return val
             if type(obj) is Value:
                 return obj
             return (Value(Type.OBJECT, obj))

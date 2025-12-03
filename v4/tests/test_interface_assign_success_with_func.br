@@ -10,7 +10,7 @@ def foov(i) {
 def main() {
   var compliantObjecto;
   var xA;
-  
+
   /* Create an object that complies with interface A */
   compliantObjecto = @;
   compliantObjecto.vali = 100;
