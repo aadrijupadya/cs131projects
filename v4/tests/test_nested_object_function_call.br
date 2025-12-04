@@ -32,12 +32,12 @@ def main() {
   ob2o.mulFuncf = multiplyi;
   ob2o.squareFuncf = squarei;
   ob2o.printFuncf = printMessagev;
-  
   /* Set the inner object as a field of the outer object */
   ob1o.ob2o = ob2o;
-  
+
   /* Call functions through nested object fields */
   result1i = ob1o.ob2o.addFuncf(10, 5);
+
   print(result1i);
   
   result2i = ob1o.ob2o.mulFuncf(7, 3);

@@ -167,6 +167,7 @@ class Interpreter(InterpreterBase):
 
     def __get_function(self, name, arg_types):
         if (name, arg_types) not in self.funcs:
+            print(name, arg_types)
             super().error(ErrorType.NAME_ERROR, "function not found")
         return self.funcs[(name, arg_types)]
 
@@ -410,7 +411,7 @@ class Interpreter(InterpreterBase):
             stored = container[name]
         first_val = stored
         if first_val.t != Type.OBJECT:
-            super().error(ErrorType.TYPE_ERROR, "root obj must be object-typed to add val")
+            super().error(ErrorType.TYPE_ERROR, "root obj must be object typed to add val")
         if first_val.v is None:
             super().error(ErrorType.FAULT_ERROR, "nil dereference")
         obj = first_val.v
@@ -420,7 +421,7 @@ class Interpreter(InterpreterBase):
                 super().error(ErrorType.NAME_ERROR, "field does not exist")
             val = obj[field]
             if val.t != Type.OBJECT:
-                super().error(ErrorType.TYPE_ERROR, "root obj must be object-typed to add val")
+                super().error(ErrorType.TYPE_ERROR, "root obj must be object to add val")
             if val.v is None:
                 super().error(ErrorType.FAULT_ERROR, "nil dereference")
             obj = val.v
@@ -431,17 +432,27 @@ class Interpreter(InterpreterBase):
         f_name = expr.get("name")
         if not self.env.exists(f_name):
             super().error(ErrorType.NAME_ERROR, "function variable not defined")
+
         f_val = self.env.get(f_name)
         if f_val.t != Type.FUNCTION:
-            super().error(ErrorType.TYPE_ERROR, "attempted to call non-function value")
+            super().error(ErrorType.TYPE_ERROR, "attempted to call non function value")
         if f_val.v is None:
             super().error(ErrorType.FAULT_ERROR, "attempted to call nil function value")
-        func_ast = f_val.v
+
+        decider = f_val.v         
         actual_args = [self.__eval_expr(a) for a in expr.get("args")]
 
-        return self.__run_fcall((func_ast, actual_args), from_var=True)
+        if isinstance(decider, dict) and "closure" in decider:
+            return self.__run_fcall({
+                "func": decider["func"],
+                "closure": decider["closure"],
+                "args": actual_args,
+            }, lamb=True)
 
-    def __run_fcall(self, func_call_ast, from_var=False):
+        return self.__run_fcall((decider, actual_args), from_var=True)
+
+
+    def __run_fcall(self, func_call_ast, from_var=False, lamb=False):
         defaults = {
                     Type.INT:Value(Type.INT,0),
                     Type.STRING:Value(Type.STRING,""),
@@ -452,6 +463,33 @@ class Interpreter(InterpreterBase):
         }
         type_to_sig = {Type.INT:"i", Type.BOOL:"b", Type.OBJECT:"o", Type.STRING:"s", Type.NIL:"o", Type.FUNCTION:"f"}
         type_map = {"i":Type.INT, "s":Type.STRING, "b":Type.BOOL, "o":Type.OBJECT, "v":Type.VOID, "f":Type.FUNCTION}
+        if lamb:
+            closure = func_call_ast["closure"]
+            ast = func_call_ast["func"]
+            actual_args = func_call_ast.get("args")
+            if len(ast.get("args")) != len(actual_args):
+                super().error(ErrorType.TYPE_ERROR, "wrong number of lambda args")
+            self.env.enter_func()
+            for name, val in closure.items():
+                self.env.fdef(name)
+                self.env.set(name, val)
+            if "self" in func_call_ast:
+                self.env.fdef("selfo")
+                self.env.set("selfo", func_call_ast["self"])
+            formal_args = [a.get("name") for a in ast.get("args")]
+            fa_nodes = ast.get("args")
+            for formal, actual, node in zip(formal_args, actual_args, fa_nodes):
+                if node.get("ref"):
+                    super().error(ErrorType.TYPE_ERROR, "cannot pass by ref to lambda via func call")
+                self.env.fdef(formal)
+                self.env.set(formal, actual)
+            ret = ast.get("name")[-1]
+            ret_type = type_map[ret]
+            res, ret = self.__run_statements(ast.get("statements"), ret_type)
+            self.env.exit_func()
+            if not ret:
+                res = defaults[ret_type]
+            return res
         if type(func_call_ast) == tuple and from_var:
             d = func_call_ast[0]
             if type(d) == dict:
@@ -626,7 +664,11 @@ class Interpreter(InterpreterBase):
             elif kind == "=":
                 self.__run_assign(statement)
             elif kind == self.FCALL_NODE:
-                self.__run_fcall(statement)
+                f_name = statement.get("name")
+                if "." in f_name:
+                    self.__eval_expr(statement)
+                else:
+                    self.__run_fcall(statement)
             elif kind == self.IF_NODE:
                 res, ret = self.__run_if(statement, ret_type)
                 if ret:
@@ -694,7 +736,20 @@ class Interpreter(InterpreterBase):
                 return Value(Type.BOOL, vl_val or vr_val)
 
         super().error(ErrorType.TYPE_ERROR, "invalid binary operation")
-
+        
+    def __eval_lambda(self, expr):
+        captured = {}
+        for frame in reversed(self.env.env):
+            for block in reversed(frame):
+                for name, value in block.items():
+                    if name not in captured:
+                        if value.t in (Type.INT, Type.STRING, Type.BOOL):
+                            captured[name] = Value(value.t, value.v) #by value
+                        else:
+                            captured[name] = value #by objref
+        lamb = {"func":expr, "closure":captured}
+        return Value(Type.FUNCTION, lamb)
+                
     def __eval_expr(self, expr):
         kind = expr.elem_type
 
@@ -716,6 +771,7 @@ class Interpreter(InterpreterBase):
         
         if kind == self.QUALIFIED_NAME_NODE:
             var_name = expr.get("name")
+                      
             if "." not in var_name:
                 if self.env.env and self.env.exists(var_name):
                     return self.env.get(var_name)
@@ -750,23 +806,68 @@ class Interpreter(InterpreterBase):
                         super().error(ErrorType.TYPE_ERROR, "root must be obj")
                     curr_obj = val.v
                     continue
-                if val.t == Type.OBJECT:
+                if val.t == Type.OBJECT or val.t == Type.FUNCTION:
                     return val
-                if val.t == Type.FUNCTION:
-                    return Value(Type.FUNCTION, {
-                        "ast":val.v, "self":curr_obj, "closure":None
-                    })
                 return val
             if type(obj) is Value:
                 return obj
             return (Value(Type.OBJECT, obj))
-        
-        if kind == self.FCALL_NODE:
+        if kind == "func":
             f_name = expr.get("name")
-            if self.env.env and self.env.exists(f_name):
-                return self.__run_func_var_call(expr)
-            else:
-                return self.__run_fcall(expr)
+            if f_name.startswith("lambda"):
+                return self.__eval_lambda(expr)      
+        if kind == self.FCALL_NODE:
+            args = expr.get("args")
+            type_to_sig = {Type.INT:"i", Type.BOOL:"b", Type.OBJECT:"o", Type.STRING:"s", Type.NIL:"o", Type.FUNCTION:"f"}
+            f_name = expr.get("name")
+            if "." in f_name:
+                parts = f_name.split(".")
+                root = parts[0]
+                if not self.env.exists(root):
+                    super().error(ErrorType.NAME_ERROR, "variable not defined")
+                v = self.env.get(root)
+                if v.t != Type.OBJECT:
+                    super().error(ErrorType.TYPE_ERROR, "root must be obj")
+                curr = v.v
+                for p in parts[1:-1]:
+                    if curr is None:
+                        super().error(ErrorType.FAULT_ERROR, "nil dereference")
+                    if p not in curr:
+                        super().error(ErrorType.NAME_ERROR, "variable not defined")
+                    part = curr[p]
+                    if part.t != Type.OBJECT:
+                        super().error(ErrorType.TYPE_ERROR, "intermediate field must be object")
+                    curr = part.v
+                final = parts[-1]
+                if final not in curr:
+                    super().error(ErrorType.NAME_ERROR, "field does not exist")
+
+                fval = curr[final]
+                if fval.t != Type.FUNCTION:
+                    super().error(ErrorType.TYPE_ERROR, "attempted to call non-function field")
+                if fval.v is None:
+                    super().error(ErrorType.FAULT_ERROR, "nil function")
+                actuals = [self.__eval_expr(a) for a in args]
+                decider = fval.v
+                obj = Value(Type.OBJECT, curr)
+                if type(decider) == dict and "closure" in decider:
+                    return self.__run_fcall({
+                        "func":decider["func"],
+                        "closure":decider["closure"],
+                        "args":actuals,
+                        "self":obj
+                    },lamb=True)
+                return self.__run_fcall(({"ast": decider, "self": obj},actuals), from_var=True)
+
+            if self.env.exists(f_name):
+                f_val = self.env.get(f_name)
+                if f_val.t == Type.FUNCTION:
+                    return self.__run_func_var_call(expr)
+    
+            actuals = [self.__eval_expr(a) for a in args]
+            sig = tuple(type_to_sig[a.t] for a in actuals)
+            func_def = self.__get_function(f_name, sig)
+            return self.__run_fcall((func_def, actuals), from_var=True)
         
         if kind in self.bops:
             l, r = self.__eval_expr(expr.get("op1")), self.__eval_expr(expr.get("op2"))
