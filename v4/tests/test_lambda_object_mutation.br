@@ -10,10 +10,8 @@ def main() {
   f = lambdav() {
     o.valuei = 10;
   };
-  
   /* Call lambda */
   f();
-  
   /* Verify mutation is visible outside lambda */
   print(o.valuei);
 }

@@ -49,14 +49,15 @@ class Environment:
         return True
 
     def exists(self, varname):
-        for block in self.env[-1]:
+        top_env = self.env[-1]
+        for block in reversed(top_env):
             if varname in block:
                 return True
         return False
 
     def get(self, varname):
         top_env = self.env[-1]
-        for block in top_env:
+        for block in reversed(top_env):
             if varname in block:
                 stored = block[varname]
                 if type(stored) is tuple and stored[0] == "REF":
@@ -69,7 +70,7 @@ class Environment:
         if not self.exists(varname):
             return False
         top_env = self.env[-1]
-        for block in top_env:
+        for block in reversed(top_env):
             if varname in block:
                 stored = block[varname]
                 if ref:
@@ -167,7 +168,6 @@ class Interpreter(InterpreterBase):
 
     def __get_function(self, name, arg_types):
         if (name, arg_types) not in self.funcs:
-            print(name, arg_types)
             super().error(ErrorType.NAME_ERROR, "function not found")
         return self.funcs[(name, arg_types)]
 
@@ -182,25 +182,28 @@ class Interpreter(InterpreterBase):
             return
         if last not in defaults:
             super().error(ErrorType.TYPE_ERROR, "Unrecognized variable type")
-        if not self.env.fdef(name):
+        function_scope = self.env.env[-1][0]
+        if name in function_scope:
             super().error(ErrorType.NAME_ERROR, "variable already defined")
-        self.env.set(name, defaults[last])
+       
+        self.env.env[-1][0][name] = defaults[last]
+
 
     def __run_bvardef(self, statement):
         name = statement.get("name")
         defaults = {"i":Value(Type.INT, 0), "s":Value(Type.STRING, ""), "b":Value(Type.BOOL, False), "o":Value(Type.OBJECT, None), "f":Value(Type.FUNCTION, None)}
         last = name[-1]
+        frame = self.env.env[-1]
+        cur_block = frame[-1]
         if last.isupper():
-            if self.env.exists(name):
+            if name in cur_block:
                 super().error(ErrorType.NAME_ERROR, "variable already defined")
             cur_block[name] = Value(Type.OBJECT, None,interface=last)
             return
         if last not in defaults:
             super().error(ErrorType.TYPE_ERROR, "Unrecognized variable type")
-        if self.env.exists(name):
+        if name in cur_block:
             super().error(ErrorType.NAME_ERROR, "variable already defined")
-        frame = self.env.env[-1]
-        cur_block = frame[-1]
         cur_block[name] = defaults[last]
     
     def __run_conversion(self, expression):
@@ -438,7 +441,7 @@ class Interpreter(InterpreterBase):
             super().error(ErrorType.TYPE_ERROR, "attempted to call non function value")
         if f_val.v is None:
             super().error(ErrorType.FAULT_ERROR, "attempted to call nil function value")
-
+        
         decider = f_val.v         
         actual_args = [self.__eval_expr(a) for a in expr.get("args")]
 
@@ -470,6 +473,7 @@ class Interpreter(InterpreterBase):
             if len(ast.get("args")) != len(actual_args):
                 super().error(ErrorType.TYPE_ERROR, "wrong number of lambda args")
             self.env.enter_func()
+            self.env.enter_block()
             for name, val in closure.items():
                 self.env.fdef(name)
                 self.env.set(name, val)
@@ -486,6 +490,7 @@ class Interpreter(InterpreterBase):
             ret = ast.get("name")[-1]
             ret_type = type_map[ret]
             res, ret = self.__run_statements(ast.get("statements"), ret_type)
+            self.env.exit_block()
             self.env.exit_func()
             if not ret:
                 res = defaults[ret_type]
@@ -575,6 +580,7 @@ class Interpreter(InterpreterBase):
 
         if cond.v:
             res, ret = self.__run_statements(statement.get("statements"), ret_type)
+            
         elif statement.get("else_statements"):
             res, ret = self.__run_statements(statement.get("else_statements"), ret_type)
 
@@ -667,8 +673,13 @@ class Interpreter(InterpreterBase):
                 f_name = statement.get("name")
                 if "." in f_name:
                     self.__eval_expr(statement)
-                else:
-                    self.__run_fcall(statement)
+                    continue
+                if self.env.exists(f_name):
+                    f_val = self.env.get(f_name)
+                    if f_val.t == Type.FUNCTION:
+                        self.__run_func_var_call(statement)
+                        continue
+                self.__run_fcall(statement)
             elif kind == self.IF_NODE:
                 res, ret = self.__run_if(statement, ret_type)
                 if ret:
@@ -858,8 +869,12 @@ class Interpreter(InterpreterBase):
                         "self":obj
                     },lamb=True)
                 return self.__run_fcall(({"ast": decider, "self": obj},actuals), from_var=True)
-
-            if self.env.exists(f_name):
+            
+            all_fnames = set()
+            for frame in self.env.env:
+                for block in frame:
+                    all_fnames.update(block.keys())
+            if f_name in all_fnames:
                 f_val = self.env.get(f_name)
                 if f_val.t == Type.FUNCTION:
                     return self.__run_func_var_call(expr)
