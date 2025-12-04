@@ -265,8 +265,9 @@ class Interpreter(InterpreterBase):
             super().error(ErrorType.NAME_ERROR, "interface doesn't exist")
         int_dict = self.interfaces[name[-1]]
         obj = self.__eval_expr(statement.get("expression"))
-        if obj.t != Type.OBJECT or obj.v == None:
-            super().error(ErrorType.TYPE_ERROR, "interface must only be assigned to variables of type object that are not empty")
+        if obj.t == Type.OBJECT and obj.v == None:
+            self.env.set(name, obj)
+            return
         obj_values = obj.v
         for var in int_dict["vars"]:
             if var not in obj_values:
@@ -285,11 +286,14 @@ class Interpreter(InterpreterBase):
                     super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")
                 p_type = p.dict["name"][-1]
                 op_type = op.dict["name"][-1]
-                if p_type in "isbf":
+                if p_type in "isb":
                    if p_type != op_type:
                         super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")
+                elif p_type == "f":
+                    if op_type != "f":
+                        super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility") 
                 elif p_type == "o":
-                    if not((op_type == "o") or op_type.isupper()):
+                    if not(op_type == "o" or op_type.isupper()):
                         super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")     
                 elif p_type.isupper():
                     if p_type != op_type:
@@ -390,46 +394,33 @@ class Interpreter(InterpreterBase):
     
     def __find_ref(self, node):
         path = node.get("name")
-        fields = path.split(".")
-        ref_0 = fields[0]
-        caller_frame = self.env.env[-2]
-        boi = None
-        for block in caller_frame:
-            if ref_0 in block:
-                boi = block
-                break
-        if not boi:
-            super().error(ErrorType.NAME_ERROR, "couldn't find ref variable anywhere")
-        if "." not in path:
-            container = boi
-            name = ref_0
-            stored = container[name]
-            while type(stored) is tuple and stored[0] == "REF":
-                container, name = stored[1], stored[2]
-                stored = container[name]
-            return (container, name)
-        stored = boi[ref_0]
-        while type(stored) is tuple and stored[0] == "REF":
-            container, name = stored[1], stored[2]
-            stored = container[name]
-        first_val = stored
-        if first_val.t != Type.OBJECT:
-            super().error(ErrorType.TYPE_ERROR, "root obj must be object typed to add val")
-        if first_val.v is None:
-            super().error(ErrorType.FAULT_ERROR, "nil dereference")
-        obj = first_val.v
-        n = len(fields)
-        for field in fields[1:n-1]: 
-            if field not in obj:
-                super().error(ErrorType.NAME_ERROR, "field does not exist")
-            val = obj[field]
-            if val.t != Type.OBJECT:
-                super().error(ErrorType.TYPE_ERROR, "root obj must be object to add val")
-            if val.v is None:
-                super().error(ErrorType.FAULT_ERROR, "nil dereference")
-            obj = val.v
-        last_name = fields[-1]
-        return(obj, last_name)
+        parts = path.split(".")
+        root = parts[0]
+        for frame in reversed(self.env.env[:-1]):
+            for block in reversed(frame):
+                if root in block:
+                    container = block
+                    name = root
+                    val = block[name]
+                    while type(val) is tuple and val[0] == "REF":
+                        container, name = val[1], val[2]
+                        val = container[name]
+                    if len(parts) == 1:
+                        return (container, name)
+                    if val.t != Type.OBJECT or val.v is None:
+                        super().error(ErrorType.FAULT_ERROR, "nil dereference")
+                    obj = val.v
+                    for field in parts[1:-1]:
+                        if field not in obj:
+                            super().error(ErrorType.NAME_ERROR, "field does not exist")
+                        fv = obj[field]
+                        if fv.t != Type.OBJECT or fv.v is None:
+                            super().error(ErrorType.FAULT_ERROR, "nil dereference")
+                        obj = fv.v
+                    return (obj, parts[-1])
+
+        super().error(ErrorType.NAME_ERROR, "couldn't find ref variable anywhere")
+
 
     def __run_func_var_call(self, expr):
         f_name = expr.get("name")
@@ -484,9 +475,12 @@ class Interpreter(InterpreterBase):
             fa_nodes = ast.get("args")
             for formal, actual, node in zip(formal_args, actual_args, fa_nodes):
                 if node.get("ref"):
-                    super().error(ErrorType.TYPE_ERROR, "cannot pass by ref to lambda via func call")
-                self.env.fdef(formal)
-                self.env.set(formal, actual)
+                    container, name = self.__find_ref(node)
+                    self.env.fdef(formal)
+                    self.env.set(formal, (container, name),ref=True)
+                else:
+                    self.env.fdef(formal)
+                    self.env.set(formal, actual)
             ret = ast.get("name")[-1]
             ret_type = type_map[ret]
             res, ret = self.__run_statements(ast.get("statements"), ret_type)
@@ -509,10 +503,14 @@ class Interpreter(InterpreterBase):
 
                 for formal, actual, node in zip(formal_args, actual_args, fa_nodes):
                     if node.get("ref"):
-                        super().error(ErrorType.TYPE_ERROR, "cannot pass by ref to method variable call")
-                    self.env.fdef(formal)
-                    self.env.set(formal, actual)
-
+                        container, name = self.__find_ref(node)
+                        self.env.fdef(formal)
+                        self.env.set(formal, (container, name),ref=True)
+                    else:
+                        self.env.fdef(formal)
+                        self.env.set(formal, actual)
+                        self.env.fdef(formal)
+                        self.env.set(formal, actual)
                 name = ast.get("name")
                 ret_c = name[-1] if name != "main" else "v"
                 ret_type = type_map[ret_c]
@@ -550,16 +548,25 @@ class Interpreter(InterpreterBase):
 
         for formal, actual, node in zip(formal_args, actual_args, fa_nodes):
             if node.get("ref"):
-                super().error(ErrorType.TYPE_ERROR, "cannot pass by ref to function variable call")
-            self.env.fdef(formal)
-            self.env.set(formal, actual)
+                container, name = self.__find_ref(node)
+                self.env.fdef(formal)
+                self.env.set(formal, (container, name), ref=True)
+            else:
+                self.env.fdef(formal)
+                self.env.set(formal, actual)
+        name = func_def.get("name")
+        end = name[-1]
+        if name == "main":
+            end = "v"
 
-        ret_c = func_def.get("name")[-1]
-        if func_def.get("name") == "main":
-            ret_c = "v"
-        ret_type = type_map[ret_c]
+        if end.isupper():
+            ret_type = Type.OBJECT
+            interface = end
+        else:
+            ret_type = type_map[end]
+            interface = None
 
-        res, ret = self.__run_statements(func_def.get("statements"), ret_type)
+        res, ret = self.__run_statements(func_def.get("statements"), ret_type, interface)
         self.env.exit_func()
 
         if not ret:
@@ -640,7 +647,7 @@ class Interpreter(InterpreterBase):
                     if pn != qn:
                         super().error(ErrorType.TYPE_ERROR, "interface return issue")
 
-    def __run_return(self, statement, ret_type):
+    def __run_return(self, statement, ret_type, interface=None):
         expr = statement.get("expression")
         defaults = {Type.INT:Value(Type.INT, 0), 
                     Type.STRING:Value(Type.STRING, ""), 
@@ -650,15 +657,20 @@ class Interpreter(InterpreterBase):
                     Type.FUNCTION:Value(Type.FUNCTION, None)}
         if expr is None:
             return (defaults[ret_type], True)
-            
+        
         val = self.__eval_expr(expr)
+        if interface is not None:
+            if val.t != Type.OBJECT:
+                super().error(ErrorType.TYPE_ERROR, "returned value doesn't match return type")
+            if val.v is not None:
+                self.__handle_interface_return(interface, val)
+            return (val, True)
         if val.t != ret_type:
             super().error(ErrorType.TYPE_ERROR, "returned value doesn't match return type")
-        if type(ret_type) == str and ret_type.isupper():
-            self.__handle_interface_return(ret_type, val)
+        
         return (val, True)
 
-    def __run_statements(self, statements, ret_type=None):
+    def __run_statements(self, statements, ret_type=None, interface=None):
         res, ret = Value(), False
 
         for statement in statements:
@@ -689,7 +701,7 @@ class Interpreter(InterpreterBase):
                 if ret:
                     break
             elif kind == self.RETURN_NODE:
-                res, ret = self.__run_return(statement, ret_type)
+                res, ret = self.__run_return(statement, ret_type, interface)
                 break
 
         return res, ret

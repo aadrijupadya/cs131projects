@@ -1,0 +1,12 @@
+def fooif(ref x)
+{
+  x = x + 1;
+}
+
+def main()
+{
+  var a i;
+  a = 5;
+  fooi(a);
+  print(a);
+}
