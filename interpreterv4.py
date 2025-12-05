@@ -29,7 +29,6 @@ class Environment:
         self.env = []
 
     def enter_block(self):
-        print(self.env[-1])
         self.env[-1].append({})
 
     def exit_block(self):
@@ -111,7 +110,55 @@ class Interpreter(InterpreterBase):
         self.__create_function_table(ast)
     
         self.__run_fcall(self.__get_function("main", tuple()))
-
+        
+    def __check_interface(self, interface, val_obj):
+        if val_obj.t == Type.NIL:
+            return 
+        if val_obj.t != Type.OBJECT:
+             super().error(ErrorType.TYPE_ERROR, "interface mismatch")
+        if val_obj.v is None:
+             return
+             
+        int_dict = self.interfaces[interface]
+        obj_values = val_obj.v
+        
+        for var in int_dict["vars"]:
+            if var not in obj_values:
+                super().error(ErrorType.TYPE_ERROR, "object missing interface variable")
+        
+        for func, param_dict in int_dict["funcs"].items():
+            if func not in obj_values:
+                super().error(ErrorType.TYPE_ERROR, "object missing interface function")
+            
+            obj_func = obj_values[func]
+            if obj_func.t != Type.FUNCTION or obj_func.v is None:
+                super().error(ErrorType.TYPE_ERROR, "interface member is not a function")
+            
+            f_ast = obj_func.v
+            if isinstance(f_ast, dict) and "func" in f_ast:
+                f_ast = f_ast["func"]
+            
+            obj_params = f_ast.get("args")
+            if len(param_dict) != len(obj_params):
+                super().error(ErrorType.TYPE_ERROR, "interface function arg count mismatch")
+                
+            for p, op in zip(param_dict, obj_params):
+                if p.get("ref") != op.get("ref"):
+                    super().error(ErrorType.TYPE_ERROR, "interface function ref mismatch")
+                
+                p_type = p.get("name")[-1]
+                op_type = op.get("name")[-1]
+                
+                if p_type == "o":
+                    if not (op_type == "o" or op_type.isupper()):
+                        super().error(ErrorType.TYPE_ERROR, "interface param mismatch")
+                elif p_type.isupper():
+                    if p_type != op_type:
+                        super().error(ErrorType.TYPE_ERROR, "interface param mismatch")
+                elif p_type in ["i", "s", "b", "f"]:
+                    if p_type != op_type:
+                        super().error(ErrorType.TYPE_ERROR, "interface param mismatch")
+                        
     def __handle_interface(self, ast):
         for interface in ast.get("interfaces"):
             name = interface.get("name")
@@ -201,16 +248,17 @@ class Interpreter(InterpreterBase):
         name = statement.get("name")
         defaults = {"i":Value(Type.INT, 0), "s":Value(Type.STRING, ""), "b":Value(Type.BOOL, False), "o":Value(Type.OBJECT, None), "f":Value(Type.FUNCTION, None)}
         last = name[-1]
-        if last.isupper():
-            if not self.env.fdef(name):
-                super().error(ErrorType.NAME_ERROR, "variable already defined")
-            self.env.set(name, Value(Type.OBJECT, None, interface=last))
-            return
-        if last not in defaults:
-            super().error(ErrorType.TYPE_ERROR, "Unrecognized variable type")
+        
         function_scope = self.env.env[-1][0]
         if name in function_scope:
             super().error(ErrorType.NAME_ERROR, "variable already defined")
+
+        if last.isupper():
+            self.env.env[-1][0][name] = Value(Type.OBJECT, None, interface=last)
+            return
+
+        if last not in defaults:
+            super().error(ErrorType.TYPE_ERROR, "Unrecognized variable type")
        
         self.env.env[-1][0][name] = self.default_generator(last)
 
@@ -287,50 +335,13 @@ class Interpreter(InterpreterBase):
         
     def __interface_assign(self, statement):
         name = statement.get("var")
-        if name[-1] not in self.interfaces:
+        t = name[-1]
+        if t not in self.interfaces:
             super().error(ErrorType.NAME_ERROR, "interface doesn't exist")
-        int_dict = self.interfaces[name[-1]]
         obj = self.__eval_expr(statement.get("expression"))
-        if obj.t == Type.NIL:
-            self.env.set(name, Value(Type.OBJECT, None, interface=name[-1]))
-            return
-        if obj.t == Type.OBJECT and obj.v == None and obj.interface == name[-1]:
-            self.env.set(name, obj)
-            return
-        obj_values = obj.v
-        for var in int_dict["vars"]:
-            if var not in obj_values:
-                super().error(ErrorType.TYPE_ERROR, "object incompatible because it lacks an interface field variable")
-        for func, param_dict in int_dict["funcs"].items():
-            if func not in obj_values:
-                super().error(ErrorType.TYPE_ERROR, "object incompatible because it lacks an interface func variable")
-            obj_func = obj_values[func]
-            if obj_func.t != Type.FUNCTION or obj_func.v is None:
-                super().error(ErrorType.TYPE_ERROR, "not of function type")
-            obj_params = obj_func.v.get("args")
-            if len(param_dict) != len(obj_params):
-                super().error(ErrorType.TYPE_ERROR, "incorrect number of parameters")
-            for p, op in zip(param_dict, obj_params):
-                if p.dict["ref"] != op.dict["ref"]:
-                    super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")
-                p_type = p.dict["name"][-1]
-                op_type = op.dict["name"][-1]
-                if p_type in "isb":
-                   if p_type != op_type:
-                        super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")
-                elif p_type == "f":
-                    if op_type != "f":
-                        super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility") 
-                elif p_type == "o":
-                    if not(op_type == "o" or op_type.isupper()):
-                        super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")     
-                elif p_type.isupper():
-                    if p_type != op_type:
-                        super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")
-                else:
-                    super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")
+        self.__check_interface(t, obj)
                           
-        self.env.set(name, Value(Type.OBJECT, obj.v))
+        self.env.set(name, Value(Type.OBJECT, obj.v,interface=t))
     def default_generator(self, t):
         if t == "i":
             return Value(Type.INT, 0)
@@ -502,7 +513,6 @@ class Interpreter(InterpreterBase):
 
         return self.__run_fcall((decider, actual_vals, nodes), from_var=True)
 
-
     def __run_fcall(self, func_call_ast, from_var=False, lamb=False):
         defaults = {
             Type.INT:Value(Type.INT,0),
@@ -550,11 +560,28 @@ class Interpreter(InterpreterBase):
         if len(formal_param_nodes) != len(actual_args):
             super().error(ErrorType.TYPE_ERROR, "Argument count mismatch")
 
+        for formal_node, actual_val in zip(formal_param_nodes, actual_args):
+            fname = formal_node.get("name")
+            ftype = fname[-1]
+            if ftype.isupper():
+                self.__check_interface(ftype, actual_val)
+            elif ftype == "f":
+                if actual_val.t != Type.FUNCTION and actual_val.t != Type.NIL:
+                     super().error(ErrorType.TYPE_ERROR, "Expected function type")
+
         bindings = []
         for formal_node, actual_val, actual_node in zip(formal_param_nodes, actual_args, arg_nodes):
             name = formal_node.get("name")
             if formal_node.get("ref"):
                 container, var_name = self.__find_ref(actual_node)
+                
+                p_type = name[-1]
+                v_type = var_name[-1]
+                if p_type == "o" and v_type.isupper():
+                     super().error(ErrorType.TYPE_ERROR, "Cannot pass interface ref to object ref param")
+                if p_type.isupper() and v_type.isupper() and p_type != v_type:
+                     super().error(ErrorType.TYPE_ERROR, "Ref interface mismatch")
+                
                 bindings.append((name, ("REF", container, var_name), True))
             else:
                 bindings.append((name, actual_val, False))
@@ -570,9 +597,9 @@ class Interpreter(InterpreterBase):
             self.env.fdef("selfo")
             self.env.set("selfo", self_obj)
 
+        top_block = self.env.env[-1][0]
         for name, val, is_ref in bindings:
-            self.env.fdef(name)
-            self.env.set(name, val, ref=is_ref)
+            top_block[name] = val
 
         func_name = func_def.get("name")
         ret_char = func_name[-1]
@@ -594,7 +621,6 @@ class Interpreter(InterpreterBase):
             res = defaults[ret_type]
         
         return res
-
 
     def __run_if(self, statement, ret_type=None):
         cond = self.__eval_expr(statement.get("condition"))
@@ -681,10 +707,9 @@ class Interpreter(InterpreterBase):
         
         val = self.__eval_expr(expr)
         if interface is not None:
-            if val.t != Type.OBJECT:
+            if val.t != Type.OBJECT and val.t != Type.NIL:
                 super().error(ErrorType.TYPE_ERROR, "returned value doesn't match return type")
-            if val.v is not None:
-                self.__handle_interface_return(interface, val)
+            self.__check_interface(interface, val)
             return (val, True)
         if val.t != ret_type:
             super().error(ErrorType.TYPE_ERROR, "returned value doesn't match return type")
