@@ -660,39 +660,6 @@ class Interpreter(InterpreterBase):
             if ret:
                 break
         return res, ret
-    
-    def __handle_interface_return(self, ret_type, val):
-        if val.v is None:
-            return
-        intf = self.interfaces[ret_type]
-        obj = val.v
-        for field in intf["vars"]:
-            if field not in obj:
-                super().error(ErrorType.TYPE_ERROR, "Interface not found")
-        for funcname, params in intf["funcs"].items():
-            if funcname not in obj:
-                super().error(ErrorType.TYPE_ERROR, "Interface not found")
-            fv = obj[funcname]
-            if fv.t != Type.FUNCTION or fv.v is None:
-                super().error(ErrorType.TYPE_ERROR, "Interface of wrong type")
-            f_ast = fv.v
-            f_args = f_ast.get("args")
-            if len(f_args) != len(params):
-                super().error(ErrorType.TYPE_ERROR, "Incompatible parameters")
-            for p, q in zip(params, f_args):
-                pn = p.dict["name"][-1]
-                qn = q.dict["name"][-1]
-                if p.dict["ref"] != q.dict["ref"]:
-                    super().error(ErrorType.TYPE_ERROR, "reference doesn't match for return")
-                if pn in "isbf":
-                    if pn != qn:
-                        super().error(ErrorType.TYPE_ERROR, "return issue")
-                elif pn == "o":
-                    if not (qn == "o" or qn.isupper()):
-                        super().error(ErrorType.TYPE_ERROR, "object return issue")
-                elif pn.isupper():
-                    if pn != qn:
-                        super().error(ErrorType.TYPE_ERROR, "interface return issue")
 
     def __run_return(self, statement, ret_type, interface=None):
         expr = statement.get("expression")
