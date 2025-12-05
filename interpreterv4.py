@@ -29,6 +29,7 @@ class Environment:
         self.env = []
 
     def enter_block(self):
+        print(self.env[-1])
         self.env[-1].append({})
 
     def exit_block(self):
@@ -66,7 +67,7 @@ class Environment:
                 return stored
         return None
 
-    def set(self, varname, value,ref=False):
+    def set(self, varname, value, ref=False):
         if not self.exists(varname):
             return False
         top_env = self.env[-1]
@@ -74,16 +75,26 @@ class Environment:
             if varname in block:
                 stored = block[varname]
                 if ref:
-                    container, name = value
-                    block[varname] = ("REF", container, name)
+                    block[varname] = value
                     return True
                 if type(stored) is tuple and stored[0] == "REF":
-                    a, container, name = stored
-                    container[name] = value
+                    sig, container, name = stored
+                    target = container[name]
+                    if isinstance(target, Value):
+                        target.v = value.v
+                        target.t = value.t
+                        target.interface = value.interface
+                    else:
+                        container[name] = value
                     return True
-                block[varname] = value
-        return True
-
+                if isinstance(stored, Value):
+                    stored.v = value.v
+                    stored.t = value.t
+                    stored.interface = value.interface
+                else:
+                    block[varname] = value
+                return True
+        return False
 
 class Interpreter(InterpreterBase):
     def __init__(self, console_output=True, inp=None, trace_output=False):
@@ -201,7 +212,7 @@ class Interpreter(InterpreterBase):
         if name in function_scope:
             super().error(ErrorType.NAME_ERROR, "variable already defined")
        
-        self.env.env[-1][0][name] = defaults[last]
+        self.env.env[-1][0][name] = self.default_generator(last)
 
 
     def __run_bvardef(self, statement):
@@ -219,7 +230,7 @@ class Interpreter(InterpreterBase):
             super().error(ErrorType.TYPE_ERROR, "Unrecognized variable type")
         if name in cur_block:
             super().error(ErrorType.NAME_ERROR, "variable already defined")
-        cur_block[name] = defaults[last]
+        cur_block[name] = self.default_generator(last)
     
     def __run_conversion(self, expression):
         type = expression.get("to_type")
@@ -320,7 +331,22 @@ class Interpreter(InterpreterBase):
                     super().error(ErrorType.TYPE_ERROR, "incorrect parameter compatibility")
                           
         self.env.set(name, Value(Type.OBJECT, obj.v))
-                
+    def default_generator(self, t):
+        if t == "i":
+            return Value(Type.INT, 0)
+        if t == "s":
+            return Value(Type.STRING, "")
+        if t == "b":
+            return Value(Type.BOOL, False)
+        if t == "o":
+            return Value(Type.OBJECT, None)
+        if t == "f":
+            return Value(Type.FUNCTION, None)
+        if t == "v": 
+            return Value(Type.VOID, None)
+        if t.isupper(): 
+            return Value(Type.OBJECT, None, interface=t)
+        
     def __run_assign(self, statement):
         name = statement.get("var")
         if name is None:
@@ -463,137 +489,102 @@ class Interpreter(InterpreterBase):
             super().error(ErrorType.FAULT_ERROR, "attempted to call nil function value")
         
         decider = f_val.v         
-        actual_args = [self.__eval_expr(a) for a in expr.get("args")]
+        nodes = expr.get("args")
+        actual_vals = [self.__eval_expr(a) for a in nodes]
 
         if isinstance(decider, dict) and "closure" in decider:
             return self.__run_fcall({
                 "func": decider["func"],
                 "closure": decider["closure"],
-                "args": actual_args,
+                "args": actual_vals,
+                "arg_nodes": nodes,
             }, lamb=True)
 
-        return self.__run_fcall((decider, actual_args), from_var=True)
+        return self.__run_fcall((decider, actual_vals, nodes), from_var=True)
 
 
     def __run_fcall(self, func_call_ast, from_var=False, lamb=False):
         defaults = {
-                    Type.INT:Value(Type.INT,0),
-                    Type.STRING:Value(Type.STRING,""),
-                    Type.BOOL:Value(Type.BOOL,False),
-                    Type.OBJECT:Value(Type.OBJECT,None),
-                    Type.VOID:Value(Type.VOID,None),
-                    Type.FUNCTION:Value(Type.FUNCTION,None)
+            Type.INT:Value(Type.INT,0),
+            Type.STRING:Value(Type.STRING,""),
+            Type.BOOL:Value(Type.BOOL,False),
+            Type.OBJECT:Value(Type.OBJECT,None),
+            Type.VOID:Value(Type.VOID,None),
+            Type.FUNCTION:Value(Type.FUNCTION,None)
         }
         type_to_sig = {Type.INT:"i", Type.BOOL:"b", Type.OBJECT:"o", Type.STRING:"s", Type.NIL:"o", Type.FUNCTION:"f"}
         type_map = {"i":Type.INT, "s":Type.STRING, "b":Type.BOOL, "o":Type.OBJECT, "v":Type.VOID, "f":Type.FUNCTION}
+
         if lamb:
+            func_def = func_call_ast["func"]
             closure = func_call_ast["closure"]
-            ast = func_call_ast["func"]
-            actual_args = func_call_ast.get("args")
-            if len(ast.get("args")) != len(actual_args):
-                super().error(ErrorType.TYPE_ERROR, "wrong number of lambda args")
-            self.env.enter_func()
-            self.env.enter_block()
-            for name, val in closure.items():
-                self.env.fdef(name)
-                self.env.set(name, val)
-            if "self" in func_call_ast:
-                self.env.fdef("selfo")
-                self.env.set("selfo", func_call_ast["self"])
-        
-            formal_args = [a.get("name") for a in ast.get("args")]
-            fa_nodes = ast.get("args")
-            for formal, actual, node in zip(formal_args, actual_args, fa_nodes):
-                if node.get("ref"):
-                    container, name = self.__find_ref(node)
-                    self.env.fdef(formal)
-                    self.env.set(formal, (container, name),ref=True)
-                else:
-                    self.env.fdef(formal)
-                    self.env.set(formal, actual)
-            ret = ast.get("name")[-1]
-            ret_type = type_map[ret]
-            res, ret = self.__run_statements(ast.get("statements"), ret_type)
-            self.env.exit_block()
-            self.env.exit_func()
-            if not ret:
-                res = defaults[ret_type]
-            return res
-        if type(func_call_ast) == tuple and from_var:
-            d = func_call_ast[0]
-            if type(d) == dict:
-                ast = d["ast"]
-                self_obj = d["self"]
-                actual_args = func_call_ast[1]
-                self.env.enter_func()
-                self.env.fdef("selfo")
-                self.env.set("selfo", self_obj)
-                formal_args = [a.get("name") for a in ast.get("args")]
-                fa_nodes = ast.get("args")
+            actual_args = func_call_ast["args"]
+            arg_nodes = func_call_ast.get("arg_nodes", [])
+            self_obj = func_call_ast.get("self")
+        elif from_var:
+            func_obj_data, actual_args, arg_nodes = func_call_ast
+            if isinstance(func_obj_data, dict):
+                func_def = func_obj_data["ast"]
+                self_obj = func_obj_data["self"]
+            else:
+                func_def = func_obj_data
+                self_obj = None
+            closure = None
+        else:
+            fcall_name = func_call_ast.get("name")
+            arg_nodes = func_call_ast.get("args")
+            
+            if fcall_name in ["inputi", "inputs"]: return self.__handle_input(fcall_name, arg_nodes)
+            if fcall_name == "print": return self.__handle_print(arg_nodes)
 
-                for formal, actual, node in zip(formal_args, actual_args, fa_nodes):
-                    if node.get("ref"):
-                        container, name = self.__find_ref(node)
-                        self.env.fdef(formal)
-                        self.env.set(formal, (container, name),ref=True)
-                    else:
-                        self.env.fdef(formal)
-                        self.env.set(formal, actual)
-                        self.env.fdef(formal)
-                        self.env.set(formal, actual)
-                name = ast.get("name")
-                ret_c = name[-1] if name != "main" else "v"
-                ret_type = type_map[ret_c]
-                res, ret = self.__run_statements(ast.get("statements"), ret_type)
-                self.env.exit_func()
-
-                if not ret:
-                    res = defaults[ret_type]
-                return res
-
-        if not from_var:
-            fcall_name, args = func_call_ast.get("name"), func_call_ast.get("args")
-
-            if fcall_name == "inputi" or fcall_name == "inputs":
-                return self.__handle_input(fcall_name, args)
-
-            if fcall_name == "print":
-                return self.__handle_print(args)
-    
-
-            actual_args = [self.__eval_expr(a) for a in args]
+            actual_args = [self.__eval_expr(a) for a in arg_nodes]
             for val in actual_args:
-                if val.t == Type.VOID:
-                    super().error(ErrorType.TYPE_ERROR, "void can't be passed in as arg")
+                if val.t == Type.VOID: super().error(ErrorType.TYPE_ERROR, "void arg")
 
             sig = tuple(type_to_sig[arg.t] for arg in actual_args)
             func_def = self.__get_function(fcall_name, sig)
-        else:
-            func_def, actual_args = func_call_ast
-    
-        formal_args = [a.get("name") for a in func_def.get("args")]
-        fa_nodes = func_def.get("args")
+            closure = None
+            self_obj = None
+
+        formal_param_nodes = func_def.get("args")
+        if len(formal_param_nodes) != len(actual_args):
+            super().error(ErrorType.TYPE_ERROR, "Argument count mismatch")
+
+        bindings = []
+        for formal_node, actual_val, actual_node in zip(formal_param_nodes, actual_args, arg_nodes):
+            name = formal_node.get("name")
+            if formal_node.get("ref"):
+                container, var_name = self.__find_ref(actual_node)
+                bindings.append((name, ("REF", container, var_name), True))
+            else:
+                bindings.append((name, actual_val, False))
 
         self.env.enter_func()
+        
+        if closure:
+            for name, val in closure.items():
+                self.env.fdef(name)
+                self.env.set(name, val)
+        
+        if self_obj:
+            self.env.fdef("selfo")
+            self.env.set("selfo", self_obj)
 
-        for formal, actual, node in zip(formal_args, actual_args, fa_nodes):
-            if node.get("ref"):
-                container, name = self.__find_ref(node)
-                self.env.fdef(formal)
-                self.env.set(formal, (container, name), ref=True)
-            else:
-                self.env.fdef(formal)
-                self.env.set(formal, actual)
-        name = func_def.get("name")
-        end = name[-1]
-        if name == "main":
-            end = "v"
+        for name, val, is_ref in bindings:
+            self.env.fdef(name)
+            self.env.set(name, val, ref=is_ref)
 
-        if end.isupper():
+        func_name = func_def.get("name")
+        ret_char = func_name[-1]
+        
+        if func_name == "main": 
+            ret_type = Type.VOID
+            interface = None
+        elif ret_char.isupper():
             ret_type = Type.OBJECT
-            interface = end
+            interface = ret_char
         else:
-            ret_type = type_map[end]
+            ret_type = type_map[ret_char]
             interface = None
 
         res, ret = self.__run_statements(func_def.get("statements"), ret_type, interface)
@@ -601,7 +592,7 @@ class Interpreter(InterpreterBase):
 
         if not ret:
             res = defaults[ret_type]
-
+        
         return res
 
 
@@ -612,7 +603,7 @@ class Interpreter(InterpreterBase):
             super().error(ErrorType.TYPE_ERROR, "condition must be boolean")
 
         self.env.enter_block()
-
+        
         res, ret = None, False
 
         if cond.v:
@@ -718,9 +709,7 @@ class Interpreter(InterpreterBase):
                     continue
                 if f_name not in self.funcs and self.env.exists(f_name):
                     f_val = self.env.get(f_name)
-                    print("DEBUG FCALL:", f_name, f_val.t)
                     if f_val.t == Type.FUNCTION:
-                        print("OK")
                         self.__run_func_var_call(statement)
                         continue
                 self.__run_fcall(statement)
@@ -914,9 +903,10 @@ class Interpreter(InterpreterBase):
                         "func":decider["func"],
                         "closure":decider["closure"],
                         "args":actuals,
+                        "arg_nodes": args, 
                         "self":obj
                     },lamb=True)
-                return self.__run_fcall(({"ast": decider, "self": obj},actuals), from_var=True)
+                return self.__run_fcall(({"ast": decider, "self": obj}, actuals, args), from_var=True)
             
             all_fnames = set()
             for frame in self.env.env:
@@ -930,7 +920,7 @@ class Interpreter(InterpreterBase):
             actuals = [self.__eval_expr(a) for a in args]
             sig = tuple(type_to_sig[a.t] for a in actuals)
             func_def = self.__get_function(f_name, sig)
-            return self.__run_fcall((func_def, actuals), from_var=True)
+            return self.__run_fcall((func_def, actuals, args), from_var=True)
         
         if kind in self.bops:
             l, r = self.__eval_expr(expr.get("op1")), self.__eval_expr(expr.get("op2"))
