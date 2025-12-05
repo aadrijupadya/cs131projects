@@ -11,7 +11,7 @@ class Type(enum.Enum):
     OBJECT = 4
     VOID = 5
     FUNCTION = 6
-    INTERFACE=7
+    INTERFACE = 7
 
 class Value:
     def __init__(self, t=None, v=None,interface=None):
@@ -104,32 +104,38 @@ class Interpreter(InterpreterBase):
     def __handle_interface(self, ast):
         for interface in ast.get("interfaces"):
             name = interface.get("name")
+            if name in self.interfaces:
+                super().error(ErrorType.NAME_ERROR, "duplicate interface name")
             if len(name) != 1 or not name.isupper():
                 super().error(ErrorType.NAME_ERROR, "Interface has invalid name")
             fields = interface.get("fields")
             self.interfaces[name] = {"vars":[], "funcs":{}}
-            seen_fields = set()
+            seen_methods = set()
+            seen_vars = set()
             for field in fields:
                 field_name = field.get("name")
-                if field_name in seen_fields:
-                    super().error(ErrorType.NAME_ERROR, "interface func has duplicate fields")
-                seen_fields.add(field_name)
+                base = field_name[:-1]
                 ret_type = field_name[-1]
-                if ret_type not in {"i","s","b","o","v","f"} and not ret_type.isupper():
-                    super().error(ErrorType.TYPE_ERROR, "interface func has invalid return type")
-                if field.elem_type == "field_func":
-                    if field_name[-1] != "f":
-                        super().error(ErrorType.NAME_ERROR, "interface func field must end in f")
+                if field.elem_type  == "field_func":
+                    if base in seen_methods:                      
+                        super().error(ErrorType.NAME_ERROR, "interface func has duplicate methods")
+                    seen_methods.add(base)
+                    if ret_type not in {"i","s","b","o","v","f"} and not ret_type.isupper():
+                        super().error(ErrorType.TYPE_ERROR, "interface func has invalid return type")
                     params = field.get("params")
                     seen = set()
                     for p in params:
-                        if p.get("name")[-1] not in {"i","s","b","o","f","v"}:
+                        if p.get("name")[-1] not in {"i","s","b","o","f","v"} and not p.get("name")[-1].isupper():
                             super().error(ErrorType.TYPE_ERROR, "interface func has invalid param type")
                         if p.get("name") in seen:
                             super().error(ErrorType.NAME_ERROR, "interface func has duplicate params")
                         seen.add(p.get("name"))
                     self.interfaces[name]["funcs"][field_name] = params
                 else:
+                    if field_name in seen_vars:
+                        super().error(ErrorType.NAME_ERROR, "interface func has duplicate variable names")
+                    seen_vars.add(base)
+                    
                     self.interfaces[name]["vars"].append(field_name)
         
     
@@ -167,8 +173,17 @@ class Interpreter(InterpreterBase):
             self.funcs[k] = func 
 
     def __get_function(self, name, arg_types):
-        if (name, arg_types) not in self.funcs:
+        all_sig_types = [sig for (fname, sig) in self.funcs if fname == name]
+
+        if not all_sig_types:
             super().error(ErrorType.NAME_ERROR, "function not found")
+
+        if len(arg_types) not in {len(sig) for sig in all_sig_types}:
+            super().error(ErrorType.TYPE_ERROR, "wrong number of args")
+
+        if arg_types not in all_sig_types:
+            super().error(ErrorType.TYPE_ERROR, "incorrect type of args")
+
         return self.funcs[(name, arg_types)]
 
     def __run_vardef(self, statement):
@@ -265,7 +280,10 @@ class Interpreter(InterpreterBase):
             super().error(ErrorType.NAME_ERROR, "interface doesn't exist")
         int_dict = self.interfaces[name[-1]]
         obj = self.__eval_expr(statement.get("expression"))
-        if obj.t == Type.OBJECT and obj.v == None:
+        if obj.t == Type.NIL:
+            self.env.set(name, Value(Type.OBJECT, None, interface=name[-1]))
+            return
+        if obj.t == Type.OBJECT and obj.v == None and obj.interface == name[-1]:
             self.env.set(name, obj)
             return
         obj_values = obj.v
@@ -320,8 +338,19 @@ class Interpreter(InterpreterBase):
             super().error(ErrorType.NAME_ERROR, "variable not defined")
         if last not in type_map:
             super().error(ErrorType.TYPE_ERROR, "Unrecognized variable type")
-        if value.t != type_map[last]:
+        expected = type_map[last]
+        if value.t == Type.NIL:
+            if expected == Type.FUNCTION:
+                self.env.set(name, Value(Type.FUNCTION, None))
+                return
+            if expected == Type.OBJECT:
+                self.env.set(name, Value(Type.OBJECT, None))
+                return
             super().error(ErrorType.TYPE_ERROR, "Incompatible type and value")
+
+        if value.t != expected:
+            super().error(ErrorType.TYPE_ERROR, "Incompatible type and value")
+
         self.env.set(name, value)
         
     def __obj_assign(self, statement):
@@ -396,7 +425,7 @@ class Interpreter(InterpreterBase):
         path = node.get("name")
         parts = path.split(".")
         root = parts[0]
-        for frame in reversed(self.env.env[:-1]):
+        for frame in reversed(self.env.env):
             for block in reversed(frame):
                 if root in block:
                     container = block
@@ -471,6 +500,7 @@ class Interpreter(InterpreterBase):
             if "self" in func_call_ast:
                 self.env.fdef("selfo")
                 self.env.set("selfo", func_call_ast["self"])
+        
             formal_args = [a.get("name") for a in ast.get("args")]
             fa_nodes = ast.get("args")
             for formal, actual, node in zip(formal_args, actual_args, fa_nodes):
@@ -686,9 +716,11 @@ class Interpreter(InterpreterBase):
                 if "." in f_name:
                     self.__eval_expr(statement)
                     continue
-                if self.env.exists(f_name):
+                if f_name not in self.funcs and self.env.exists(f_name):
                     f_val = self.env.get(f_name)
+                    print("DEBUG FCALL:", f_name, f_val.t)
                     if f_val.t == Type.FUNCTION:
+                        print("OK")
                         self.__run_func_var_call(statement)
                         continue
                 self.__run_fcall(statement)
@@ -787,7 +819,7 @@ class Interpreter(InterpreterBase):
             return Value(Type.BOOL, expr.get("val"))
 
         if kind == self.NIL_NODE:
-            return Value(Type.OBJECT, None)
+            return Value(Type.NIL, None)
 
         if kind ==  "@":
                 return Value(Type.OBJECT, {})
@@ -843,6 +875,10 @@ class Interpreter(InterpreterBase):
             args = expr.get("args")
             type_to_sig = {Type.INT:"i", Type.BOOL:"b", Type.OBJECT:"o", Type.STRING:"s", Type.NIL:"o", Type.FUNCTION:"f"}
             f_name = expr.get("name")
+            if self.env.exists(f_name) and f_name not in self.funcs:
+                f_val = self.env.get(f_name)
+                if f_val.t == Type.FUNCTION:
+                    return self.__run_func_var_call(expr)
             if "." in f_name:
                 parts = f_name.split(".")
                 root = parts[0]
